@@ -1,10 +1,18 @@
+{- cabal: 
+build-depends: base, containers, hmatrix 
+-}
+
+import qualified Numeric.LinearAlgebra.Data as HM
+import Numeric.LinearAlgebra((<\>))
+
 import qualified Data.Map as Map
 import Data.Char(isSpace)
-import Data.List(isPrefixOf, nub, findIndex)
+import Data.List(isPrefixOf, nub)
 
 data Dependency = None (Int, Int) 
                 | Offset String (Int, Int) 
                 | Between String String
+    deriving Show
 
 parseDependencies :: [String] -> Map.Map String Dependency
 parseDependencies = Map.fromList . map parseLine
@@ -42,10 +50,10 @@ varNumbers m = Map.fromList [(vars !! i, i) | i <- [0..length vars - 1]]
 toVarNumbers :: Map.Map String Int -> String -> (Int, Int)
 toVarNumbers vns x = (vns Map.! (x ++ "1"), vns Map.! (x ++ "2"))
 
-equations :: Map.Map String Dependency -> [(Map.Map Int Float, Float)]
+equations :: Map.Map String Dependency -> [(Map.Map Int Double, Double)]
 equations m = eqs (Map.assocs m)
     where
-        eqs :: [(String, Dependency)] -> [(Map.Map Int Float, Float)]
+        eqs :: [(String, Dependency)] -> [(Map.Map Int Double, Double)]
         eqs [] = []
         eqs ((x, None (i, j)) : es) = 
             let (xi, xj) = toVarNumbers vns x
@@ -53,13 +61,13 @@ equations m = eqs (Map.assocs m)
                 (Map.fromList [(xi, 1)], fi i), 
                 (Map.fromList [(xj, 1)], fi j)
             ] ++ eqs es
-        -- xi + oi = yi -> yi - xi = oi
+        -- yi + oi = xi -> xi - yi = oi
         eqs ((x, Offset y (oi, oj)) : es) = 
             let (xi, xj) = toVarNumbers vns x
                 (yi, yj) = toVarNumbers vns y
             in [
-                (Map.fromList [(yi, 1), (xi, -1)], fi oi), 
-                (Map.fromList [(yj, 1), (xj, -1)], fi oj)
+                (Map.fromList [(xi, 1), (yi, -1)], fi oi), 
+                (Map.fromList [(xj, 1), (yj, -1)], fi oj)
             ] ++ eqs es
         -- xi = (yi + zi) / 2 -> yi + zi - 2xi = 0
         eqs ((x, Between y z) : es) =
@@ -74,7 +82,7 @@ equations m = eqs (Map.assocs m)
         vns = varNumbers m
         fi = fromIntegral
 
-system :: Int -> [(Map.Map Int Float, Float)] -> ([[Float]], [Float])
+system :: Int -> [(Map.Map Int Double, Double)] -> ([[Double]], [Double])
 system _ []                     = ([], [])
 system varAmount ((xs, b) : es) = 
     let (mr, br) = system varAmount es
@@ -85,13 +93,21 @@ system varAmount ((xs, b) : es) =
 
 -- Eliminacion gaussiana, no la quiero implementar
 -- (Aparte estoy bastante seguro de que la matriz no es cuadrada)
-solve :: [[Float]] -> [Float] -> [Float]
-solve m b = undefined
+solve :: [[Double]] -> [Double] -> [Double]
+solve m b = HM.toList ((HM.fromLists m) <\> (HM.fromList b))
 
-find :: String -> Map.Map String Dependency -> (Float, Float)
+find :: String -> Map.Map String Dependency -> (Double, Double)
 find p m = (solution !! pin, solution !! pjn)
     where
         solution = uncurry solve (system (length (varNumbers m)) (equations m))
         (pin, pjn) = toVarNumbers (varNumbers m) p
 
-main = interact (show . (find "X") . parseDependencies . lines)
+showSystem deps = show (HM.fromLists a) ++ "\n" ++ show (HM.fromList b)
+    where
+        (a, b) = system (length (varNumbers deps)) (equations deps)
+
+showSolution deps = 
+    show (uncurry solve (system (length (varNumbers deps)) (equations deps)))
+
+main = interact (showSolution . parseDependencies . lines)
+-- main = interact (show . (find "X") . parseDependencies . lines)
