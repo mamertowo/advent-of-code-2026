@@ -1,9 +1,16 @@
+{- cabal: 
+build-depends: base, containers, linearEqSolver 
+-}
+
+import Math.LinearEquationSolver(Solver(Z3), solveRationalLinearEqs)
+
 import qualified Data.Map as Map
 import Data.Char(isSpace)
 import Data.List(isPrefixOf, nub, findIndex)
+import Data.Maybe(fromMaybe)
 
-data Dependency = None (Int, Int) 
-                | Offset String (Int, Int) 
+data Dependency = None (Rational, Rational) 
+                | Offset String (Rational, Rational) 
                 | Between String String
 
 parseDependencies :: [String] -> Map.Map String Dependency
@@ -15,8 +22,8 @@ parseDependencies = Map.fromList . map parseLine
         parseDep d | isPrefixOf "at" d      = parseNone (drop 3 d)
                    | isPrefixOf "between" d = parseBetween (drop 8 d)
                    | otherwise              = parseOffset d
-        parseNone s = let i = read (takeWhile (/= ',') s)
-                          j = read (drop 1 (dropWhile (/= ',') s))
+        parseNone s = let i = toRational (read (takeWhile (/= ',') s))
+                          j = toRational (read (drop 1 (dropWhile (/= ',') s)))
                       in None (i, j)
         parseBetween s = let first  = takeWhile (not . isSpace) s
                              second = drop (length first + 5) s
@@ -26,8 +33,8 @@ parseDependencies = Map.fromList . map parseLine
                 ssnd = takeWhile (not . isSpace) (drop (length sfst + 1) s)
                 target = drop (length sfst + length ssnd + 7) s
             in Offset target (parseSigned sfst, parseSigned ssnd)
-        parseSigned   ('+' : n) = read n
-        parseSigned n@('-' : _) = read n
+        parseSigned   ('+' : n) = toRational (read n)
+        parseSigned n@('-' : _) = toRational (read n)
 
 varNumbers :: Map.Map String Dependency -> Map.Map String Int
 varNumbers m = Map.fromList [(vars !! i, i) | i <- [0..length vars - 1]]
@@ -42,24 +49,24 @@ varNumbers m = Map.fromList [(vars !! i, i) | i <- [0..length vars - 1]]
 toVarNumbers :: Map.Map String Int -> String -> (Int, Int)
 toVarNumbers vns x = (vns Map.! (x ++ "1"), vns Map.! (x ++ "2"))
 
-equations :: Map.Map String Dependency -> [(Map.Map Int Float, Float)]
+equations :: Map.Map String Dependency -> [(Map.Map Int Rational, Rational)]
 equations m = eqs (Map.assocs m)
     where
-        eqs :: [(String, Dependency)] -> [(Map.Map Int Float, Float)]
+        eqs :: [(String, Dependency)] -> [(Map.Map Int Rational, Rational)]
         eqs [] = []
         eqs ((x, None (i, j)) : es) = 
             let (xi, xj) = toVarNumbers vns x
             in [
-                (Map.fromList [(xi, 1)], fi i), 
-                (Map.fromList [(xj, 1)], fi j)
+                (Map.fromList [(xi, 1)], i), 
+                (Map.fromList [(xj, 1)], j)
             ] ++ eqs es
-        -- xi + oi = yi -> yi - xi = oi
+        -- yi + oi = xi -> xi - yi = oi
         eqs ((x, Offset y (oi, oj)) : es) = 
             let (xi, xj) = toVarNumbers vns x
                 (yi, yj) = toVarNumbers vns y
             in [
-                (Map.fromList [(yi, 1), (xi, -1)], fi oi), 
-                (Map.fromList [(yj, 1), (xj, -1)], fi oj)
+                (Map.fromList [(xi, 1), (yi, -1)], oi), 
+                (Map.fromList [(xj, 1), (yj, -1)], oj)
             ] ++ eqs es
         -- xi = (yi + zi) / 2 -> yi + zi - 2xi = 0
         eqs ((x, Between y z) : es) =
@@ -72,9 +79,9 @@ equations m = eqs (Map.assocs m)
             ] ++ eqs es
 
         vns = varNumbers m
-        fi = fromIntegral
 
-system :: Int -> [(Map.Map Int Float, Float)] -> ([[Float]], [Float])
+system :: Int -> [(Map.Map Int Rational, Rational)] 
+              -> ([[Rational]], [Rational])
 system _ []                     = ([], [])
 system varAmount ((xs, b) : es) = 
     let (mr, br) = system varAmount es
@@ -83,15 +90,17 @@ system varAmount ((xs, b) : es) =
         row xs = [if Map.member i xs then xs Map.! i else 0 
                     | i <- [0..varAmount-1]]
 
--- Eliminacion gaussiana, no la quiero implementar
--- (Aparte estoy bastante seguro de que la matriz no es cuadrada)
-solve :: [[Float]] -> [Float] -> [Float]
-solve m b = undefined
+solve :: [[Rational]] -> [Rational] -> IO (Maybe [Rational])
+solve = solveRationalLinearEqs Z3
 
-find :: String -> Map.Map String Dependency -> (Float, Float)
-find p m = (solution !! pin, solution !! pjn)
-    where
-        solution = uncurry solve (system (length (varNumbers m)) (equations m))
-        (pin, pjn) = toVarNumbers (varNumbers m) p
+find :: String -> Map.Map String Dependency -> IO (Rational, Rational)
+find p d =
+    do let (pin, pjn) = toVarNumbers (varNumbers d) p
+       solution <- uncurry solve (system (length (varNumbers d)) (equations d))
+       return $ case solution of 
+                     Nothing -> (-23, -23)
+                     Just s  -> (s !! pin, s !! pjn)
 
-main = interact (show . (find "X") . parseDependencies . lines)
+main = do rawInput <- getContents
+          solution <- find "X" (parseDependencies (lines rawInput))
+          putStrLn (show solution)
