@@ -2,9 +2,16 @@ import qualified Data.Map as Map
 import Data.Char(isSpace)
 import Data.List(isPrefixOf, nub, findIndex)
 
-data Dependency = None (Int, Int) 
-                | Offset String (Int, Int) 
+data Dependency = None (Rational, Rational) 
+                | Offset String (Rational, Rational) 
                 | Between String String
+
+data Variable = I String | J String
+    deriving (Eq, Ord, Show)
+
+type Term = (Variable, Rational) -- Variable * Coeficiente
+
+type Equation = ([Term], Rational) -- Term + Term + ... = Termino independiente
 
 parseDependencies :: [String] -> Map.Map String Dependency
 parseDependencies = Map.fromList . map parseLine
@@ -15,8 +22,8 @@ parseDependencies = Map.fromList . map parseLine
         parseDep d | isPrefixOf "at" d      = parseNone (drop 3 d)
                    | isPrefixOf "between" d = parseBetween (drop 8 d)
                    | otherwise              = parseOffset d
-        parseNone s = let i = read (takeWhile (/= ',') s)
-                          j = read (drop 1 (dropWhile (/= ',') s))
+        parseNone s = let i = toRational (read (takeWhile (/= ',') s))
+                          j = toRational (read (drop 1 (dropWhile (/= ',') s)))
                       in None (i, j)
         parseBetween s = let first  = takeWhile (not . isSpace) s
                              second = drop (length first + 5) s
@@ -26,72 +33,63 @@ parseDependencies = Map.fromList . map parseLine
                 ssnd = takeWhile (not . isSpace) (drop (length sfst + 1) s)
                 target = drop (length sfst + length ssnd + 7) s
             in Offset target (parseSigned sfst, parseSigned ssnd)
-        parseSigned   ('+' : n) = read n
-        parseSigned n@('-' : _) = read n
+        parseSigned   ('+' : n) = toRational (read n)
+        parseSigned n@('-' : _) = toRational (read n)
 
-varNumbers :: Map.Map String Dependency -> Map.Map String Int
-varNumbers m = Map.fromList [(vars !! i, i) | i <- [0..length vars - 1]]
-    where
-        vars = nub (concatMap extractVars (Map.assocs m))
-
-        extractVars (x, None _)      = [x ++ "1", x ++ "2"]
-        extractVars (x, Offset y _)  = [x ++ "1", x ++ "2", y ++ "1", y ++ "2"]
-        extractVars (x, Between y z) = [x ++ "1", x ++ "2", y ++ "1", y ++ "2", 
-                                                            z ++ "1", z ++ "2"]
-
-toVarNumbers :: Map.Map String Int -> String -> (Int, Int)
-toVarNumbers vns x = (vns Map.! (x ++ "1"), vns Map.! (x ++ "2"))
-
-equations :: Map.Map String Dependency -> [(Map.Map Int Float, Float)]
+equations :: Map.Map String Dependency -> [Equation]
 equations m = eqs (Map.assocs m)
     where
-        eqs :: [(String, Dependency)] -> [(Map.Map Int Float, Float)]
+        eqs :: [(String, Dependency)] -> [Equation]
         eqs [] = []
+        -- x = p
         eqs ((x, None (i, j)) : es) = 
-            let (xi, xj) = toVarNumbers vns x
-            in [
-                (Map.fromList [(xi, 1)], fi i), 
-                (Map.fromList [(xj, 1)], fi j)
+            [([(I x, 1)], i), ([(J x, 1)], j)] ++ eqs es
+        -- y + o = x -> x - y = o
+        eqs ((x, Offset y (oi, oj)) : es) = [
+                ([(I x, 1), (I y, -1)], oi),
+                ([(J x, 1), (J y, -1)], oj)
             ] ++ eqs es
-        -- xi + oi = yi -> yi - xi = oi
-        eqs ((x, Offset y (oi, oj)) : es) = 
-            let (xi, xj) = toVarNumbers vns x
-                (yi, yj) = toVarNumbers vns y
-            in [
-                (Map.fromList [(yi, 1), (xi, -1)], fi oi), 
-                (Map.fromList [(yj, 1), (xj, -1)], fi oj)
-            ] ++ eqs es
-        -- xi = (yi + zi) / 2 -> yi + zi - 2xi = 0
-        eqs ((x, Between y z) : es) =
-            let (xi, xj) = toVarNumbers vns x
-                (yi, yj) = toVarNumbers vns y
-                (zi, zj) = toVarNumbers vns z
-            in [
-                (Map.fromList [(yi, 1), (zi, 1), (xi, -2)], 0),
-                (Map.fromList [(yj, 1), (zj, 1), (xj, -2)], 0)
+        -- x = (y + z)/2 -> y + z - 2x = 0
+        eqs ((x, Between y z) : es) = [
+                ([(I y, 1), (I z, 1), (I x, -2)], 0),
+                ([(J y, 1), (J z, 1), (J x, -2)], 0)
             ] ++ eqs es
 
-        vns = varNumbers m
-        fi = fromIntegral
-
-system :: Int -> [(Map.Map Int Float, Float)] -> ([[Float]], [Float])
-system _ []                     = ([], [])
-system varAmount ((xs, b) : es) = 
-    let (mr, br) = system varAmount es
-    in (row xs : mr, b : br)
+simplify :: Map.Map Variable Rational -> [Equation] -> [Equation]
+simplify value eqs = map simplifyEq eqs
     where
-        row xs = [if Map.member i xs then xs Map.! i else 0 
-                    | i <- [0..varAmount-1]]
+        simplifyEq ([], ti)          = ([], ti)
+        simplifyEq (((v, c):ts), ti) 
+            | Map.member v value = (rts, rti - (c * value Map.! v))
+            | otherwise          = ((v, c) : rts, rti)
+            where 
+                (rts, rti) = simplifyEq (ts, ti)
 
--- Eliminacion gaussiana, no la quiero implementar
--- (Aparte estoy bastante seguro de que la matriz no es cuadrada)
-solve :: [[Float]] -> [Float] -> [Float]
-solve m b = undefined
-
-find :: String -> Map.Map String Dependency -> (Float, Float)
-find p m = (solution !! pin, solution !! pjn)
+eval :: Map.Map Variable Rational -> [Equation] 
+      -> (Map.Map Variable Rational, [Equation])
+eval value []            = (value, [])
+eval value ((ts, ti):es) = case ts of 
+    [(v, c)] -> (Map.insert v (ti / c) rvals, reqs)
+    _        -> (rvals, (ts, ti):reqs)
     where
-        solution = uncurry solve (system (length (varNumbers m)) (equations m))
-        (pin, pjn) = toVarNumbers (varNumbers m) p
+        (rvals, reqs) = eval value es
 
+-- Consiste en rezar que la convergencia incluya a X
+-- Spoilers: No fue el caso :(
+solve :: Map.Map Variable Rational -> [Equation]
+      -> (Map.Map Variable Rational, [Equation])
+solve value eqs | nvals == value && eqs == neqs = (value, eqs)
+                | otherwise                     = solve nvals neqs
+    where
+        (nvals, neqs) = (evals, simplify evals eeqs)
+        (evals, eeqs) = eval value eqs 
+
+find :: String -> Map.Map String Dependency -> (Rational, Rational)
+find v deps | found     = (solved Map.! I v, solved Map.! J v)
+            | otherwise = (800815, 800815)
+    where
+        found = Map.member (I v) solved && Map.member (J v) solved
+        (solved, _) = solve Map.empty (equations deps)
+
+-- main = interact (show . snd . (solve Map.empty) . equations . parseDependencies . lines)
 main = interact (show . (find "X") . parseDependencies . lines)
