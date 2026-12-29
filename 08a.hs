@@ -1,4 +1,3 @@
-
 -- [)
 sublist :: Int -> Int -> [a] -> [a]
 sublist start amount = take amount . drop start
