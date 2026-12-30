@@ -22,8 +22,6 @@ mustGo d mb i j = case d of
         n = length mb
         m = length (mb !! i)
 
-
-
 pieceForCase :: [([String] -> Int -> Int -> Bool, Char)]
 pieceForCase = [
         ((cantGo DUp @& cantGo DLeft) @| (mustGo DDown @& mustGo DRight), 'F'),
